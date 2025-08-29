@@ -9,10 +9,12 @@ function CharacterApp() {
   const [restaurants, setRestaurants] = useState([]);
   const [selectedRestaurant, setSelectedRestaurant] = useState(null);
   const [isSelecting, setIsSelecting] = useState(false);
+  const [aiRecommendation, setAiRecommendation] = useState(null);
   const [preferences, setPreferences] = useState({
     mood: '',
     people_count: 1,
-    food_preference: '',
+    avoid_food: '',
+    distance: '',
     budget: '',
     atmosphere: '',
     spice_level: ''
@@ -26,7 +28,8 @@ function CharacterApp() {
     "예산은 어느 정도로 생각하고 계세요? (예: 1만원 이하, 1-2만원, 2-3만원, 3만원 이상)",
     "어떤 분위기를 선호하세요? (예: 조용한 곳, 시끄러운 곳, 데이트하기 좋은 곳, 가족단위)",
     "매운 정도는 어느 정도까지 괜찮으세요? (예: 전혀 안 매운 것, 약간 매운 것, 보통 매운 것, 아주 매운 것)",
-    "혹시 피하고 싶은 음식이나, 꼭 먹고 싶은 음식이 있나요? (예: 매운 음식, 일식, 중식, 양식, 가벼운 음식 등)"
+    "피하고 싶은 음식이 있나요? (예: 매운 음식, 기름진 음식, 해산물 등, 없으면 '없음')",
+    "얼마나 멀리까지 가실 수 있나요? (예: 도보 5분, 도보 10분, 차로 10분, 상관없음)"
   ];
 
   const getCurrentLocation = async () => {
@@ -96,14 +99,18 @@ function CharacterApp() {
       setCurrentQuestion(questions[6]);
       setCurrentStep(6);
     } else if (currentStep === 6) {
-      const finalPrefs = { ...preferences, food_preference: input };
+      setPreferences(prev => ({ ...prev, avoid_food: input }));
+      setCurrentQuestion(questions[7]);
+      setCurrentStep(7);
+    } else if (currentStep === 7) {
+      const finalPrefs = { ...preferences, distance: input };
       setPreferences(finalPrefs);
       
       setCurrentQuestion("음식점을 찾고 있어요... 잠시만 기다려주세요!");
       
       try {
         const response = await axios.post('http://localhost:8000/api/chat', {
-          message: input,
+          message: "음식점 추천 요청",
           preferences: {
             ...finalPrefs,
             lat: userLocation.lat,
@@ -112,31 +119,52 @@ function CharacterApp() {
         });
         
         setTimeout(() => {
-          setCurrentQuestion("추천 음식점을 찾았어요! 위 후보 중 하나를 바로 골라드릴까요? (예/아니오)");
+          setCurrentQuestion("추천 음식점을 찾았어요! 위 후보 중 하나를 바로 골라드릴까요?");
           if (response.data.restaurants) {
             setRestaurants(response.data.restaurants);
           }
-          setCurrentStep(7);
+          if (response.data.ai_recommendation) {
+            setAiRecommendation(response.data.ai_recommendation);
+          }
+          setCurrentStep(8);
         }, 2000);
       } catch (error) {
         setCurrentQuestion("죄송해요, 오류가 발생했습니다. 다시 시도해주세요.");
       }
-    } else if (currentStep === 7) {
+    } else if (currentStep === 8) {
       if (input.includes("예") || input.includes("네") || input.includes("좋아") || input.includes("골라")) {
         setCurrentQuestion("선택 중입니다... 잠시만 기다려주세요!");
         setIsSelecting(true);
         
-        // 랜덤 선택 애니메이션
+        // AI 추천 기반 선택
+        let selectedIndex = 0;
+        if (aiRecommendation) {
+          selectedIndex = restaurants.findIndex(r => r.name === aiRecommendation.name);
+          if (selectedIndex === -1) selectedIndex = 0;
+        }
+        
+        // 선택된 카드로 스크롤
         setTimeout(() => {
-          const randomIndex = Math.floor(Math.random() * restaurants.length);
-          setSelectedRestaurant(randomIndex);
+          const selectedCard = document.querySelector(`.restaurant-card:nth-child(${selectedIndex + 1})`);
+          if (selectedCard) {
+            selectedCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        }, 500);
+        
+        // 애니메이션 후 최종 선택
+        setTimeout(() => {
+          setSelectedRestaurant(selectedIndex);
           setIsSelecting(false);
-          setCurrentQuestion(`🎉 ${restaurants[randomIndex].name}을(를) 추천드려요! 맛있게 드세요!`);
-          setCurrentStep(8);
+          
+          const selectedName = restaurants[selectedIndex].name;
+          const reason = aiRecommendation?.selection_reason || "종합적인 평가를 통한 추천";
+          
+          setCurrentQuestion(`🎉 ${selectedName}을(를) 추천드려요!\n\n📝 추천 이유: ${reason}\n\n맛있게 드세요!`);
+          setCurrentStep(9);
         }, 2000);
       } else {
         setCurrentQuestion("알겠습니다! 위 음식점들 중에서 마음에 드는 곳을 선택해주세요. 맛있게 드세요!");
-        setCurrentStep(8);
+        setCurrentStep(9);
       }
     }
   };
@@ -157,19 +185,22 @@ function CharacterApp() {
           restaurants={restaurants} 
           selectedRestaurant={selectedRestaurant}
           isSelecting={isSelecting}
+          aiRecommendation={aiRecommendation}
         />
       )}
 
       {currentStep === 0 && !userLocation ? (
         <LocationButton onClick={getCurrentLocation} loading={locationLoading} />
+      ) : currentStep === 8 ? (
+        <YesNoButtons onYes={() => handleUserInput("예")} onNo={() => handleUserInput("아니오")} />
       ) : (
-        <ChatInput onSend={handleUserInput} disabled={currentStep === 8} />
+        <ChatInput onSend={handleUserInput} disabled={currentStep === 9} />
       )}
     </div>
   );
 }
 
-function RestaurantCards({ restaurants, selectedRestaurant, isSelecting }) {
+function RestaurantCards({ restaurants, selectedRestaurant, isSelecting, aiRecommendation }) {
   return (
     <div className="restaurant-cards-container">
       <div className="restaurant-cards">
@@ -202,6 +233,7 @@ function RestaurantCards({ restaurants, selectedRestaurant, isSelecting }) {
               {isSelected && (
                 <div className="selection-indicator">🎉</div>
               )}
+
             </div>
           );
         })}
@@ -219,6 +251,19 @@ function LocationButton({ onClick, loading }) {
         disabled={loading}
       >
         {loading ? "위치 정보 가져오는 중..." : "📍 내 위치 알려주기"}
+      </button>
+    </div>
+  );
+}
+
+function YesNoButtons({ onYes, onNo }) {
+  return (
+    <div className="yes-no-buttons">
+      <button className="yes-button" onClick={onYes}>
+        😊 예, 골라주세요!
+      </button>
+      <button className="no-button" onClick={onNo}>
+        🤔 아니오, 제가 골라볼게요
       </button>
     </div>
   );

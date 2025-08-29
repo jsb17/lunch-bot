@@ -37,7 +37,8 @@ class UserPreferences(BaseModel):
     lng: float
     mood: str
     people_count: int
-    food_preference: str
+    avoid_food: str = ""
+    distance: str = ""
     budget: str = ""
     atmosphere: str = ""
     spice_level: str = ""
@@ -59,11 +60,12 @@ async def chat(data: ChatMessage):
         return {"response": "안녕하세요! 맛있는 음식점을 추천해드릴게요. 먼저 현재 위치를 알려주세요."}
     
     try:
-        logger.info(f"사용자 취향: 기분={data.preferences.mood}, 인원={data.preferences.people_count}, 예산={data.preferences.budget}, 분위기={data.preferences.atmosphere}, 매운정도={data.preferences.spice_level}, 음식선호={data.preferences.food_preference}")
+        logger.info(f"사용자 취향: 기분={data.preferences.mood}, 인원={data.preferences.people_count}, 예산={data.preferences.budget}, 분위기={data.preferences.atmosphere}, 매운정도={data.preferences.spice_level}, 피할음식={data.preferences.avoid_food}, 거리={data.preferences.distance}")
         logger.info(f"위치: 위도={data.preferences.lat}, 경도={data.preferences.lng}")
         
         # Google Places API로 주변 음식점 검색
-        restaurants = get_nearby_restaurants(data.preferences.lat, data.preferences.lng)
+        radius = parse_distance_to_radius(data.preferences.distance)
+        restaurants = get_nearby_restaurants(data.preferences.lat, data.preferences.lng, radius)
         logger.info(f"검색된 음식점 수: {len(restaurants)}")
         
         # 구조화된 음식점 데이터 생성 및 LLM 선택
@@ -93,7 +95,25 @@ async def final_choice(data: ChatMessage):
     logger.info(f"최종 추천: {choice} 음식점")
     return {"response": f"{choice} 음식점을 추천드려요! 맛있게 드세요 😊"}
 
-def get_nearby_restaurants(lat: float, lng: float):
+def parse_distance_to_radius(distance_str: str) -> int:
+    """거리 문자열을 미터 단위 radius로 변환"""
+    if not distance_str:
+        return 1000  # 기본값
+    
+    distance_lower = distance_str.lower()
+    
+    if "5분" in distance_lower and "도보" in distance_lower:
+        return 400  # 도보 5분 = 약 400m
+    elif "10분" in distance_lower and "도보" in distance_lower:
+        return 800  # 도보 10분 = 약 800m
+    elif "10분" in distance_lower and "차" in distance_lower:
+        return 3000  # 차로 10분 = 약 3km
+    elif "상관없" in distance_lower:
+        return 5000  # 5km
+    else:
+        return 1000  # 기본값
+
+def get_nearby_restaurants(lat: float, lng: float, radius: int = 1000):
     api_key = os.getenv("GOOGLE_PLACES_API_KEY")
     if not api_key:
         logger.info("Google Places API 키가 없어 더미 데이터 사용")
@@ -109,7 +129,7 @@ def get_nearby_restaurants(lat: float, lng: float):
     url = "https://maps.googleapis.com/maps/api/place/nearbysearch/json"
     params = {
         "location": f"{lat},{lng}",
-        "radius": 1000,  # 500m로 변경
+        "radius": radius,
         "type": "restaurant",
         "key": api_key
     }
@@ -129,7 +149,7 @@ def get_nearby_restaurants(lat: float, lng: float):
         print(f"❌ API 오류: {data['error_message']}")
     
     results = data.get("results", [])
-    print(f"\n=== 500m 내 음식점 정보 ({len(results)}개) ===")
+    print(f"\n=== {radius}m 내 음식점 정보 ({len(results)}개) ===")
     print('❤', results)
     
     for i, restaurant in enumerate(results[:20], 1):
@@ -370,6 +390,48 @@ def select_best_restaurant_with_llm(restaurant_list, preferences):
     selected = restaurant_list[0] if restaurant_list else None
     return selected, "기본 추천입니다." if selected else None
 
+def generate_selection_reason(preferences):
+    """사용자 답변을 기반으로 선택 근거 생성"""
+    reasons = []
+    
+    # 기분 상태 기반
+    if "피곤" in preferences.mood or "스트레스" in preferences.mood:
+        reasons.append("피곤하실 때 든든한 음식")
+    elif "기분 좋" in preferences.mood:
+        reasons.append("좋은 기분에 어울리는 맛있는 음식")
+    
+    # 인원수 기반
+    if preferences.people_count == 1:
+        reasons.append("혼밥하기 좋은 곳")
+    elif preferences.people_count >= 4:
+        reasons.append("단체 식사에 적합한 곳")
+    
+    # 예산 기반
+    if "1만원 이하" in preferences.budget:
+        reasons.append("합리적인 가격")
+    elif "3만원 이상" in preferences.budget:
+        reasons.append("고급스러운 분위기")
+    
+    # 분위기 기반
+    if "조용" in preferences.atmosphere:
+        reasons.append("조용하고 편안한 분위기")
+    elif "데이트" in preferences.atmosphere:
+        reasons.append("데이트하기 좋은 분위기")
+    
+    # 매운 정도 기반
+    if "전혀 안" in preferences.spice_level:
+        reasons.append("맵지 않은 음식")
+    elif "아주 매운" in preferences.spice_level:
+        reasons.append("매운맛을 좋아하시는 분께 적합")
+    
+    # 거리 기반
+    if "도보 5분" in preferences.distance:
+        reasons.append("가까운 거리")
+    elif "차로" in preferences.distance:
+        reasons.append("접근성이 좋은 위치")
+    
+    return ", ".join(reasons) if reasons else "종합적인 평가를 통한 추천"
+
 def generate_restaurant_data(restaurants, preferences):
     # 구조화된 음식점 데이터 생성
     restaurant_list = []
@@ -395,11 +457,13 @@ def generate_restaurant_data(restaurants, preferences):
             "place_id": place_id
         })
     
-    # LLM으로 최적의 음식점 선택
-    selected_restaurant, selection_reason = select_best_restaurant_with_llm(restaurant_list, preferences)
+    # 사용자 답변 기반 선택 근거 생성
+    selection_reason = generate_selection_reason(preferences)
     
-    # 선택된 음식점에 이유 추가
-    if selected_restaurant:
+    # 첫 번째 음식점을 선택하고 근거 추가
+    selected_restaurant = None
+    if restaurant_list:
+        selected_restaurant = restaurant_list[0].copy()
         selected_restaurant["selection_reason"] = selection_reason
     
     return restaurant_list, selected_restaurant
